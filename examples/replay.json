@@ -1,0 +1,8 @@
+{
+  "verifications": 19,
+  "batch": 2,
+  "classify_batch": 64,
+  "level": "I1",
+  "fallback": true,
+  "seed": 0
+}

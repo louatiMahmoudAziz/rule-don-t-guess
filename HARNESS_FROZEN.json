@@ -1,0 +1,19 @@
+{
+ "harness_version": "e251412ab7f1",
+ "frozen_at": "2026-11-26 00:40:15",
+ "files": [
+  "oolong_pairs/systems.py",
+  "oolong_pairs/llm.py",
+  "oolong_pairs/interpret.py",
+  "oolong_pairs/routes.py",
+  "oolong_pairs/scorer.py",
+  "oolong_pairs/sandbox.py",
+  "oolong_pairs/sandbox_worker.py",
+  "oolong_pairs/queries.py",
+  "oolong_pairs/retry.py",
+  "scripts/compare.py",
+  "scripts/classify.py",
+  "third_party/lambda_rlm.py"
+ ],
+ "note": "frozen 25 Nov 2026 after the scorer correction, the Gemini-adapted CodeAct pilot and the cache-aware cost correction; see COMPARISON.md"
+}

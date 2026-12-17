@@ -1,0 +1,44 @@
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+.secrets/
+secrets/
+credentials*.json
+*.pem
+*.key
+
+# Local Python environments and tooling
+.venv*/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+*.egg-info/
+
+# Benchmark inputs, model caches and generated outputs
+/data/
+/labels/
+/cache/
+/.cache/
+/models/
+/logs/
+/traces/
+/results/
+/results_*/
+/replay_*.json
+*.log
+slurm-*.out
+*.safetensors
+*.gguf
+*.pt
+*.pth
+
+# Editor and operating system files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
