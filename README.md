@@ -14,6 +14,14 @@ The [implementation guide](design/IMPLEMENTATION.md) explains the example, the c
 regression checks and optional model interface. See the [December proposal](design/ARCHITECTURE_v0.md)
 for the original research questions.
 
+## E1 strong-only baseline
+
+[E1 on Clipper](design/E1.md) runs three independent classification passes over the original
+388 records and scores all 20 OOLONG-Pairs queries per pass. Use `python -m e1 --check --data data`
+to validate the two 16K input files offline. Submit `sbatch slurm/e1.slurm` from the checkout
+root to run vLLM and E1 together on a GPU. E1 has its own checkpoints and leaves the frozen
+pilot and controller unchanged.
+
 ## Historical OOLONG-Pairs pilot
 
 The following instructions describe the original pilot at the time of its creation. Some of its
