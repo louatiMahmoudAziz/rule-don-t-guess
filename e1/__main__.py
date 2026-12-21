@@ -11,16 +11,18 @@ from dataclasses import asdict
 from pathlib import Path
 from statistics import mean, stdev
 
+from inference_cost import CostModel, summarize
 from scripts import classify
 from . import benchmark
 from .checkpoints import classify_pass, exclusive, read, save, utc
 from .inference import BATCH, TOKENS_PER_RECORD, Settings, endpoint_url
 
 
-def protocol(settings):
+def protocol(settings, rates):
     root = Path(__file__).resolve().parents[1]
     files = [
         *sorted((root / "e1").glob("*.py")),
+        root / "inference_cost.py",
         root / "scripts" / "classify.py",
         *(
             root / "oolong_pairs" / name
@@ -40,6 +42,7 @@ def protocol(settings):
         max_tokens_per_record=TOKENS_PER_RECORD,
         extra_tokens=200,
         settings=asdict(settings),
+        cost_accounting=dict(version=1, cached_input="full_rate", **asdict(rates)),
         prompt=classify.PROMPT,
         schema=classify.SCHEMA,
         sources=sources,
@@ -69,17 +72,21 @@ def git_version():
         return None
 
 
-def experiment(data_dir: Path, out: Path, endpoint: str, settings: Settings):
+def experiment(
+    data_dir: Path, out: Path, endpoint: str, settings: Settings, *, rates: CostModel | None = None
+):
     endpoint_url(endpoint)
+    rates = rates or CostModel.resolve(settings.model)
     inputs = benchmark.questions(data_dir)
-    config = protocol(settings)
+    config = protocol(settings, rates)
     run_id = benchmark.digest(config)
     with exclusive(out):
         manifest = out / "protocol.json"
         if manifest.exists():
             if benchmark.digest(read(manifest)["protocol"]) != run_id:
                 raise ValueError(
-                    "Different protocol, code, inputs or model settings. Choose a fresh output directory."
+                    "Different protocol, code, inputs, model settings or cost configuration. "
+                    "Choose a fresh output directory."
                 )
         else:
             if any(p.name not in (".lock", "protocol.json.tmp") for p in out.iterdir()):
@@ -89,11 +96,14 @@ def experiment(data_dir: Path, out: Path, endpoint: str, settings: Settings):
                 dict(run_id=run_id, created_utc=utc(), git_commit=git_version(), protocol=config),
             )
 
-        passes = []
+        passes, calls = [], []
         for index, seed in enumerate(settings.seeds, 1):
             directory = out / f"rep-{index:02d}"
-            rows, metrics = classify_pass(directory, run_id, settings, endpoint, seed, inputs)
+            rows, metrics, pass_calls = classify_pass(
+                directory, run_id, settings, endpoint, seed, inputs, rates
+            )
             passes.append((directory, rows, metrics))
+            calls.extend(pass_calls)
 
         # All predictions are on disk before deriving any reference labels or pair sets.
         reference = benchmark.references(data_dir)
@@ -122,6 +132,7 @@ def experiment(data_dir: Path, out: Path, endpoint: str, settings: Settings):
         for metric in ("precision", "recall", "f1"):
             values["macro_" + metric] = [r["macro"][metric] for r in results]
         aggregate = {key: dict(mean=mean(v), sample_sd=stdev(v)) for key, v in values.items()}
+        aggregate["cost"] = summarize(calls)
         summary = dict(run_id=run_id, repetitions=results, aggregate=aggregate)
         save(out / "summary.json", summary)
         return summary
@@ -136,6 +147,14 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("results/e1"))
     parser.add_argument("--endpoint", default="http://127.0.0.1:8000/v1/chat/completions")
     parser.add_argument("--model", help="Exact strong model id served by vLLM")
+    parser.add_argument("--cost-model", help="Model to use for cost accounting when --model is an alias")
+    parser.add_argument(
+        "--cost-coefficients",
+        nargs=2,
+        type=int,
+        metavar=("INPUT", "OUTPUT"),
+        help="Override the model's two nonnegative integer token coefficients",
+    )
     parser.add_argument("--seeds", type=int, nargs=3, default=Settings.seeds)
     parser.add_argument("--temperature", type=float, default=Settings.temperature)
     parser.add_argument("--top-p", type=float, default=Settings.top_p)
@@ -149,6 +168,15 @@ def main():
     )
     args = parser.parse_args()
     try:
+        rates = None
+        if args.model:
+            rates = CostModel.resolve(
+                args.model,
+                cost_model=args.cost_model,
+                coefficients=tuple(args.cost_coefficients) if args.cost_coefficients else None,
+            )
+        elif args.cost_model or args.cost_coefficients:
+            parser.error("Cost options require --model")
         if args.check:
             benchmark.references(args.data)
             print("E1 validated window 12, 388 records and all 20 official answers. No model calls.")
@@ -165,7 +193,7 @@ def main():
             retries=args.retries,
             api_retries=args.api_retries,
         )
-        result = experiment(args.data, args.out, args.endpoint, settings)
+        result = experiment(args.data, args.out, args.endpoint, settings, rates=rates)
         print(json.dumps(result["aggregate"], indent=2))
         print("Summary written to", args.out / "summary.json")
     except (OSError, ValueError, KeyError, RuntimeError) as exc:

@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
+from inference_cost import CostModel, summarize
+
 from .inference import BATCH, perform, request_body
 
 
@@ -55,12 +57,28 @@ def exclusive(root: Path):
         yield
 
 
-def batch(path, run_id, settings, endpoint, seed, number, chunk):
+def _cost(attempt, rates):
+    usage = attempt.get("usage")
+    if not isinstance(usage, dict):
+        usage = {}
+    # vLLM reports cached tokens as a subset of prompt_tokens. No deduction or extra charge.
+    return rates.account(
+        input_tokens=usage.get("prompt_tokens"),
+        output_tokens=usage.get("completion_tokens"),
+        latency_seconds=attempt.get("latency_seconds"),
+    )
+
+
+def batch(path, run_id, settings, endpoint, seed, number, chunk, *, rates=None):
+    rates = rates or CostModel.resolve(settings.model)
     identity = dict(run_id=run_id, seed=seed, batch=number, ids=[q.idx for q in chunk])
     state = read(path) if path.exists() else dict(identity=identity, attempts=[], rows=None)
     if state["identity"] != identity:
         raise ValueError(f"Checkpoint mismatch in {path}")
     attempts = state["attempts"]
+    for index, attempt in enumerate(attempts, 1):
+        if attempt["attempt"] != index or attempt.get("cost") != _cost(attempt, rates):
+            raise ValueError(f"Inconsistent attempt number or cost in {path}")
     if state["rows"] is not None:
         if [r["idx"] for r in state["rows"]] != identity["ids"]:
             raise ValueError(f"Damaged rows in {path}")
@@ -83,12 +101,14 @@ def batch(path, run_id, settings, endpoint, seed, number, chunk):
             outcome="in_flight",
             usage=None,
         )
+        attempt["cost"] = _cost(attempt, rates)
         attempts.append(attempt)
         save(path, state)
         start = time.perf_counter()
         rows = perform(attempt, chunk, settings.timeout)
         attempt["classification_seconds"] = time.perf_counter() - start
         attempt["finished_utc"] = utc()
+        attempt["cost"] = _cost(attempt, rates)
         outcome = attempt["outcome"]
         if outcome == "invalid":
             invalid += 1
@@ -138,13 +158,15 @@ def usage_summary(attempts):
     return result
 
 
-def classify_pass(directory, run_id, settings, endpoint, seed, inputs):
+def classify_pass(directory, run_id, settings, endpoint, seed, inputs, rates):
     traces = directory / "batches"
     traces.mkdir(exist_ok=True, parents=True)
     rows, attempts = [], []
     for number, offset in enumerate(range(0, len(inputs), BATCH)):
         path = traces / f"{number:02d}.json"
-        state = batch(path, run_id, settings, endpoint, seed, number, inputs[offset : offset + BATCH])
+        state = batch(
+            path, run_id, settings, endpoint, seed, number, inputs[offset : offset + BATCH], rates=rates
+        )
         rows.extend(state["rows"])
         attempts.extend(state["attempts"])
         print(
@@ -154,6 +176,8 @@ def classify_pass(directory, run_id, settings, endpoint, seed, inputs):
         )
     save(directory / "labels.jsonl", rows, lines=True)
     backoff = sum(a.get("backoff_seconds", 0) for a in attempts)
+    # Rebuild once from the ordered checkpoints, never from running totals or per-record rows.
+    calls = [a["cost"] for a in attempts]
     stats = dict(
         seed=seed,
         records=len(rows),
@@ -162,9 +186,10 @@ def classify_pass(directory, run_id, settings, endpoint, seed, inputs):
         attempts_by_reason=dict(Counter(a["reason"] for a in attempts)),
         outcomes=dict(Counter(a["outcome"] for a in attempts)),
         token_usage=usage_summary(attempts),
+        cost=summarize(calls),
         api_seconds=sum(a.get("latency_seconds", 0) for a in attempts),
         backoff_seconds=backoff,
         classification_seconds=sum(a.get("classification_seconds", 0) for a in attempts) + backoff,
         interrupted_attempts=sum(a["outcome"] == "interrupted" for a in attempts),
     )
-    return rows, stats
+    return rows, stats, calls

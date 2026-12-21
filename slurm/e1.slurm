@@ -39,7 +39,13 @@ mkdir -p "$logdir"
 log="$(mktemp "$logdir/e1-${SLURM_JOB_ID}-XXXXXX.log")"
 echo "Job $SLURM_JOB_ID on $(hostname), vLLM $E1_VLLM_VERSION, server log $log"
 echo "Output directory $out"
-"$python" -m e1 --check --data "$data"
+cost_options=()
+if [[ -n "${E1_COST_MODEL:-}" ]]; then cost_options+=(--cost-model "$E1_COST_MODEL"); fi
+if [[ -n "${E1_INPUT_COEFFICIENT:-}" || -n "${E1_OUTPUT_COEFFICIENT:-}" ]]; then
+    cost_options+=(--cost-coefficients "${E1_INPUT_COEFFICIENT:?Set both cost coefficients}"
+                   "${E1_OUTPUT_COEFFICIENT:?Set both cost coefficients}")
+fi
+"$python" -m e1 --check --data "$data" --model "$model" "${cost_options[@]}"
 
 # The server and runner are children of this single GPU batch step.
 port="${E1_PORT:-$("$python" -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')}"
@@ -86,7 +92,7 @@ PY
     sleep 5
 done
 
-options=()
+options=("${cost_options[@]}")
 if [[ "${E1_DISABLE_THINKING:-1}" == 1 ]]; then options+=(--disable-thinking); fi
 "$python" -u -m e1 --data "$data" --out "$out" --endpoint "$url/chat/completions" \
     --model "$model" --seeds 101 202 303 --temperature 0.7 --top-p 1.0 "${options[@]}" &

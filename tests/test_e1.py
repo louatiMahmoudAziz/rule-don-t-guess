@@ -13,12 +13,13 @@ import pytest
 from e1 import benchmark, checkpoints, inference
 from e1.__main__ import experiment, main
 from e1.inference import Settings
+from inference_cost import CostModel
 from oolong_pairs import records
 from scripts import classify
 from tests.reference import brute_force_pairs
 
 URL = "http://127.0.0.1:8123/v1/chat/completions"
-SETTINGS = Settings("strong", disable_thinking=True)
+SETTINGS = Settings("Qwen/Qwen3-8B", disable_thinking=True)
 
 
 @pytest.fixture
@@ -126,10 +127,20 @@ def test_three_full_independent_passes(fixture_data, tmp_path, monkeypatch, mock
     assert seen == ([25] * 15 + [13]) * 3
     assert len(mock_api) == 48 and len({b["seed"] for b in mock_api}) == 48
     assert report["aggregate"]["macro_f1"] == dict(mean=1, sample_sd=0)
+    cost = report["aggregate"]["cost"]
+    assert cost["call_count"] == 48
+    assert cost["input_tokens"]["total"] == 48 * 10
+    assert cost["output_tokens"]["total"] == 48 * 11
+    assert cost["normalized_cost"]["total"] == 48 * 65
+    assert cost["by_model"]["Qwen3-8B"]["normalized_cost"]["total"] == 48 * 65
     assert checkpoints.read(output / "summary.json") == report
     protocol = checkpoints.read(output / "protocol.json")["protocol"]
     assert protocol["semantics"] == dict(strict_dates=True, vacuous_date_ok=True)
     assert protocol["settings"]["seeds"] == [101, 202, 303]
+    assert protocol["cost_accounting"] == dict(
+        model="Qwen3-8B", input_coefficient=1, output_coefficient=5, cached_input="full_rate", version=1
+    )
+    assert "inference_cost.py" in protocol["sources"]
     for rep, seed in enumerate(SETTINGS.seeds, 1):
         directory = output / f"rep-{rep:02d}"
         labels = [json.loads(line) for line in (directory / "labels.jsonl").read_text().splitlines()]
@@ -139,6 +150,9 @@ def test_three_full_independent_passes(fixture_data, tmp_path, monkeypatch, mock
         totals = score["classification"]
         assert totals["attempts"] == 16 and totals["retries"] == 0
         assert totals["token_usage"]["total_tokens"]["total"] == 16 * 21
+        assert totals["cost"]["normalized_cost"]["total"] == 16 * 65
+        assert totals["cost"]["latency_seconds"]["total"] == totals["api_seconds"]
+        assert report["repetitions"][rep - 1]["classification"]["cost"] == totals["cost"]
         assert totals["classification_seconds"] >= totals["api_seconds"] >= 0
         assert score["scoring_seconds"] >= 0
         assert score["classification_accuracy"] == 1 and score["correct"] == 388
@@ -151,7 +165,9 @@ def test_three_full_independent_passes(fixture_data, tmp_path, monkeypatch, mock
             assert body == mock_api[16 * (rep - 1) + n]
             assert a["response_body"] == reply(answer(body)).decode()
             assert a["reported_model"] == "snapshot-1" and a["outcome"] == "ok"
-            assert body["model"] == "strong" and body["chat_template_kwargs"] == {
+            assert a["cost"]["normalized_cost"] == 65 and a["cost"]["model"] == "Qwen3-8B"
+            assert a["cost"]["latency_seconds"] == a["latency_seconds"]
+            assert body["model"] == SETTINGS.model and body["chat_template_kwargs"] == {
                 "enable_thinking": False
             }
             assert body["response_format"]["json_schema"] == dict(
@@ -165,6 +181,42 @@ def test_three_full_independent_passes(fixture_data, tmp_path, monkeypatch, mock
     assert "usd" not in json.dumps(report).lower()
     # Reopening a finished run should never sample or time scoring again.
     assert experiment(fixture_data, output, URL, SETTINGS) == report
+    assert len(mock_api) == 48
+
+
+def test_cli_sensitivity_alias_and_configuration_pin(fixture_data, tmp_path, monkeypatch, mock_api):
+    out = tmp_path / "study"
+    args = [
+        "e1",
+        "--data",
+        str(fixture_data),
+        "--out",
+        str(out),
+        "--endpoint",
+        URL,
+        "--model",
+        "strong",
+        "--cost-model",
+        "Qwen3-32B",
+        "--cost-coefficients",
+        "6",
+        "23",
+    ]
+    monkeypatch.setattr(sys, "argv", args)
+    main()
+    questions = benchmark.questions(fixture_data)
+    assert mock_api == [
+        inference.request_body(Settings("strong"), questions[i : i + 25], seed, i // 25, 0)
+        for seed in SETTINGS.seeds
+        for i in range(0, 388, 25)
+    ]
+    cost = checkpoints.read(out / "summary.json")["aggregate"]["cost"]
+    assert cost["by_model"]["Qwen3-32B"]["normalized_cost"]["total"] == 48 * (10 * 6 + 11 * 23)
+    for option, value in (("Qwen3-32B", "Qwen3-8B"), ("23", "24")):
+        monkeypatch.setattr(sys, "argv", [value if arg == option else arg for arg in args])
+        with pytest.raises(SystemExit) as error:
+            main()
+        assert error.value.code == 2
     assert len(mock_api) == 48
 
 
@@ -222,13 +274,16 @@ def test_resume_preserves_attempts_and_rejects_setting_changes(fixture_data, tmp
     first = out / "rep-01/batches/00.json"
     before = first.read_bytes()
     for changed in (
-        replace(settings, model="other"),
+        replace(settings, model="Qwen/Qwen3-32B"),
         replace(settings, seeds=(1, 2, 3)),
         replace(settings, temperature=0.5),
         replace(settings, disable_thinking=False),
     ):
         with pytest.raises(ValueError, match="Different protocol"):
             experiment(fixture_data, out, URL, changed)
+    with pytest.raises(ValueError, match="cost configuration"):
+        experiment(fixture_data, out, URL, settings, rates=CostModel("Qwen3-8B", 2, 5))
+    assert len(calls) == 3
     report = experiment(fixture_data, out, URL, settings)
     assert before == first.read_bytes() and len(calls) == 49 and calls[2] == calls[3]
     attempts = checkpoints.read(out / "rep-01/batches/02.json")["attempts"]
@@ -236,6 +291,13 @@ def test_resume_preserves_attempts_and_rejects_setting_changes(fixture_data, tmp
     assert attempts[0]["response_body"] == "transport outage"
     stats = report["repetitions"][0]["classification"]
     assert stats["attempts"] == 17 and stats["retries"] == 1
+    assert attempts[0]["cost"]["missing_usage"] and attempts[0]["cost"]["normalized_cost"] is None
+    assert stats["cost"]["normalized_cost"] == dict(total=None, known_sum=16 * 65, missing_attempts=1)
+    assert report["aggregate"]["cost"]["call_count"] == 49
+    assert report["aggregate"]["cost"]["normalized_cost"] == dict(
+        total=None, known_sum=48 * 65, missing_attempts=1
+    )
+    assert experiment(fixture_data, out, URL, settings) == report and len(calls) == 49
     assert stats["token_usage"]["total_tokens"] == {
         "missing_attempts": 1,
         "known_sum": 336,
@@ -265,6 +327,8 @@ def test_retry_kinds_exhausted_validation_and_full_traces(fixture_data, tmp_path
     assert rep["failed_records"] == 25 and rep["classification_accuracy"] == 363 / 388
     assert stats["attempts"] == 19 and stats["retries"] == 3
     assert stats["token_usage"]["total_tokens"]["known_sum"] == 18 * 21
+    assert stats["cost"]["normalized_cost"] == dict(total=None, known_sum=18 * 65, missing_attempts=1)
+    assert report["aggregate"]["cost"]["normalized_cost"]["known_sum"] == 50 * 65
     trace = checkpoints.read(out / "rep-01/batches/00.json")
     attempts = trace["attempts"]
     assert all(r["label"] is None and r["confidence"] == 0 for r in trace["rows"])
@@ -281,6 +345,57 @@ def test_retry_kinds_exhausted_validation_and_full_traces(fixture_data, tmp_path
     assert report["repetitions"][1]["failed_records"] == 0
 
 
+def test_http_error_with_usage_and_cached_prompt_charged_once(fixture_data, tmp_path, monkeypatch):
+    out = tmp_path / "retry"
+    settings = replace(SETTINGS, model="Qwen/Qwen3-32B", api_retries=0)
+    failed = dict(
+        error="overloaded",
+        usage=dict(prompt_tokens=100, completion_tokens=2, prompt_tokens_details=dict(cached_tokens=90)),
+    )
+    with monkeypatch.context() as m:
+        m.setattr(inference, "post", lambda *a: (503, json.dumps(failed).encode()))
+        with pytest.raises(RuntimeError, match="incomplete"):
+            experiment(fixture_data, out, URL, settings)
+    path = out / "rep-01/batches/00.json"
+    (attempt,) = checkpoints.read(path)["attempts"]
+    assert attempt["cost"]["normalized_cost"] == 440
+    report = experiment(fixture_data, out, URL, settings)
+    aggregate = report["aggregate"]["cost"]
+    assert aggregate["call_count"] == 49
+    assert aggregate["normalized_cost"]["total"] == 440 + 48 * 260
+    assert (
+        report["repetitions"][0]["classification"]["cost"]["normalized_cost"]["total"] == 440 + 16 * 260
+    )
+    assert experiment(fixture_data, out, URL, settings) == report
+
+
+@pytest.mark.parametrize("damage", ["duplicate", "cost"])
+def test_corrupt_cost_checkpoints_are_rejected(tmp_path, damage, mock_api):
+    path = tmp_path / "b.json"
+    args = (path, "test", SETTINGS, URL, 101, 0, [benchmark.Question(0, "q?")])
+    state = checkpoints.batch(*args)
+    if damage == "duplicate":
+        state["attempts"].append(state["attempts"][0])
+    else:
+        state["attempts"][0]["cost"]["normalized_cost"] += 1
+    checkpoints.save(path, state)
+    with pytest.raises(ValueError, match="Inconsistent"):
+        checkpoints.batch(*args)
+    assert len(mock_api) == 1
+
+
+def test_reported_total_cannot_fill_missing_completion_tokens(tmp_path, monkeypatch):
+    path = tmp_path / "b.json"
+    response = json.loads(reply('{"items":[{"id":0,"label":"LOC","confidence":0.8}]}'))
+    del response["usage"]["completion_tokens"]
+    monkeypatch.setattr(inference, "post", lambda *a: (200, json.dumps(response).encode()))
+    state = checkpoints.batch(path, "test", SETTINGS, URL, 101, 0, [benchmark.Question(0, "q?")])
+    (attempt,) = state["attempts"]
+    assert attempt["outcome"] == "ok" and attempt["usage"]["total_tokens"] == 21
+    assert attempt["cost"]["missing_usage"] and attempt["cost"]["output_tokens"] is None
+    assert attempt["cost"]["known_cost"] == 10 and attempt["cost"]["normalized_cost"] is None
+
+
 def test_interrupt_is_durable_and_unknown_usage_is_explicit(tmp_path, monkeypatch):
     chunk = [benchmark.Question(0, "q?")]
     args = (tmp_path / "b.json", "test", SETTINGS, URL, 101, 0, chunk)
@@ -295,6 +410,8 @@ def test_interrupt_is_durable_and_unknown_usage_is_explicit(tmp_path, monkeypatc
     assert checkpoints.read(args[0])["attempts"][0]["outcome"] == "in_flight"
     done = checkpoints.batch(*args)
     assert [a["outcome"] for a in done["attempts"]] == ["interrupted", "ok"]
+    assert [a["cost"]["normalized_cost"] for a in done["attempts"]] == [None, 65]
+    assert checkpoints.batch(*args) == done
     assert checkpoints.usage_summary(done["attempts"])["prompt_tokens"]["missing_attempts"] == 1
 
 
@@ -305,6 +422,7 @@ def test_nontransient_error_does_not_turn_into_predictions(tmp_path, monkeypatch
         checkpoints.batch(path, "test", SETTINGS, URL, 101, 0, [benchmark.Question(0, "q")])
     state = checkpoints.read(path)
     assert state["rows"] is None and len(state["attempts"]) == 1
+    assert state["attempts"][0]["cost"]["missing_usage"]
 
 
 def test_malformed_envelope_is_still_traceable(tmp_path, monkeypatch):
