@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from oolong_pairs import data, records, queries, scorer
-from rdg.backends import Cached, Chat, ModelGenerator
+from rdg.backends import Cached, Chat, ModelGenerator, add_chat_flags
 from rdg.contracts import Contract
 from rdg.engine import Session
 from rdg.graph import Graph
@@ -85,6 +85,7 @@ def main():
     parser.add_argument("--token-bound", type=int)
     parser.add_argument("--max-output", type=int, default=1024)
     parser.add_argument("--micros-per-token", type=int, default=0)
+    add_chat_flags(parser)
     a = parser.parse_args()
     c = Contract(**json.loads(a.contract.read_text(encoding="utf-8")))
     planner = None
@@ -93,7 +94,15 @@ def main():
             parser.error("Choose --endpoint and --token-bound for model planning")
         if c.max_micros is not None and a.micros_per_token <= 0:
             parser.error("Set a reference --micros-per-token for a monetary budget")
-        planner = Chat(a.endpoint, a.planner, a.token_bound, a.max_output, a.micros_per_token)
+        planner = Chat(
+            a.endpoint,
+            a.planner,
+            a.token_bound,
+            a.max_output,
+            a.micros_per_token,
+            disable_thinking=a.disable_thinking,
+            log_raw_responses=a.log_raw_responses,
+        )
     a.out.parent.mkdir(exist_ok=True, parents=True)
     config = dict(
         window=a.window,
@@ -103,6 +112,8 @@ def main():
         max_output=a.max_output,
         micros_per_token=a.micros_per_token,
     )
+    if a.disable_thinking and planner:
+        config["disable_thinking"] = True
     with a.out.open("x", encoding="utf-8") as stream:
         for row in compare(a.root, a.window, a.tasks, c, a.seeds or [c.seed], planner):
             stream.write(json.dumps(dict(config=config, **row)) + "\n")

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from oolong_pairs import data, records
 
-from .backends import Cached, Chat, ModelBackend, ModelGenerator
+from .backends import Cached, Chat, ModelBackend, ModelGenerator, add_chat_flags
 from .contracts import Contract
 from .engine import Session
 from .graph import Graph, Item, Observation
@@ -60,6 +60,7 @@ def main():
     parser.add_argument("--token-bound", type=int, help="Server maximum total tokens per request")
     parser.add_argument("--max-output", type=int, default=1024)
     parser.add_argument("--micros-per-token", type=int, default=0)
+    add_chat_flags(parser)
     args = parser.parse_args()
 
     def read(path):
@@ -70,7 +71,15 @@ def main():
             parser.error("Supply the endpoint, model name and --token-bound for every live model")
         if contract.max_micros is not None and args.micros_per_token <= 0:
             parser.error("Set a reference --micros-per-token for a monetary budget")
-        return Chat(args.endpoint, name, args.token_bound, args.max_output, args.micros_per_token)
+        return Chat(
+            args.endpoint,
+            name,
+            args.token_bound,
+            args.max_output,
+            args.micros_per_token,
+            disable_thinking=args.disable_thinking,
+            log_raw_responses=args.log_raw_responses,
+        )
 
     try:
         if args.trace:
@@ -120,6 +129,8 @@ def main():
             "planning_cost": asdict(session.planning_cost),
             "result": asdict(result),
         }
+        if args.disable_thinking and (args.input or args.policy == "model"):
+            summary["disable_thinking"] = True
         if args.trace:
             with args.trace.open("x", encoding="utf-8") as stream:
                 json.dump(dict(summary, events=[asdict(e) for e in session.events]), stream, indent=2)

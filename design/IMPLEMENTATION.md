@@ -142,5 +142,48 @@ To compare four generators on cached classification data, add `--planner`, `--en
 Use `--micros-per-token` to declare a uniform reference rate when limiting monetary cost.
 Model proposals contain one or more batches such as `[[9, 4], [4], []]`. An empty batch
 proposes a stop. Keep the pending-record view within the planner's context limit.
-The HTTP interface has been exercised with scripted responses. Live Clipper inference and
-model calibration remain unverified.
+
+### Qwen3 on Clipper
+
+For a server that accepts the vLLM chat template option, append `--disable-thinking` to the
+existing run command. Keep the original input, contract, model names and output limit, and
+choose a fresh trace filename. For example, with the same shell variables as above, run
+
+```sh
+python -m rdg --input items.json --task pairs:11 --contract run.json \
+  --endpoint "$CHAT_URL" --classifier "$BASE_MODEL" --verifier "$CHECK_MODEL" \
+  --token-bound "$CONTEXT_LIMIT" --max-output 1024 --disable-thinking \
+  --trace traces/live-no-thinking.json
+```
+
+This sends `"chat_template_kwargs": {"enable_thinking": false}` at the top level of every
+live classification, verification and planning request. The field is omitted by default.
+`python -m scripts.compare_rdg` accepts the same flag for its optional live planner.
+The run summary or comparison configuration records `disable_thinking` when enabled for live
+inference. Cached observations, prompts, selection rules and scoring are unchanged.
+
+### Diagnosing live failures
+
+Look for the operation and model on stderr. With `--trace`, check `events[].receipt.error`
+for a classification or verification failure and `events[].error` for a planner failure.
+
+| Diagnostic | Meaning |
+| --- | --- |
+| `response_json_decode_error` | The HTTP body could not be decoded as JSON. |
+| `response_schema_error` | The response lacks a usable choice, string content or positive integer token count. |
+| `content_json_decode_error` | The message is empty or invalid JSON, including extra prose, reasoning tags or code fences. |
+| `content_schema_error` | The JSON has the wrong shape, record order, probabilities or route format. |
+| `truncated_response` | The HTTP read was incomplete or the server reported a length limit. Even parseable partial answers are rejected. |
+
+An unfinished JSON string alone cannot establish truncation. Check the server's finish reason.
+The adapter never extracts JSON from surrounding text, normalizes invalid probabilities or
+retries a failed request. Every attempt counts once. A valid `usage.total_tokens` is charged
+even after a cutoff or validation failure. If usage cannot be established, the full reservation
+is charged. Existing failure and abstention rules still apply.
+
+For a short diagnostic run, add `--log-raw-responses` to either command. This logs at most
+512 escaped characters of each available `message.content` string to stderr, including
+successful replies. It is off by default. The preview excludes headers and separate reasoning
+fields and stays out of the JSON trace. Model text may repeat private inputs, so treat captured
+stderr and Slurm logs as sensitive. The HTTP tests use mocked replies. An end-to-end Clipper
+rerun is needed to confirm the fix on the deployed model.
