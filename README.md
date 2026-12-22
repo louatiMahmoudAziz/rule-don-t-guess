@@ -14,6 +14,13 @@ The [implementation guide](design/IMPLEMENTATION.md) explains the example, the c
 regression checks and optional model interface. See the [December proposal](design/ARCHITECTURE_v0.md)
 for the original research questions.
 
+## E3 recursive baseline and frozen pricing
+
+[E3 on Clipper](design/E3.md) compares the pilot and relaxed RLM limits on the four
+audit questions. [Frozen pricing](design/PRICING.md) explains the 4B extrapolation
+and how to reprice existing E1 traces into a new file. The independent
+[E0 timing study](design/E0.md) produces separate proposals.
+
 ## E1 strong-only baseline
 
 [E1 on Clipper](design/E1.md) runs three independent classification passes over the original
