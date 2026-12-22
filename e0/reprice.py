@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from inference_cost import CostModel, summarize
+from inference_cost import PRICING_VERSION, CostModel, summarize
 
 from .protocol import MODELS, digest, load, propose, write_new
 
@@ -17,8 +17,8 @@ def _name(value):
 
 
 def _rate(protocol, report, explicit):
-    proposed = report.get("proposed_coefficients")
-    if (
+    proposed = report.get("proposed_coefficients") if report is not None else None
+    if report is not None and (
         report.get("experiment") != "E0"
         or report.get("status") != "review_required"
         or not proposed
@@ -36,6 +36,8 @@ def _rate(protocol, report, explicit):
     if len(names) != 1 or not names.issubset(MODELS):
         raise ValueError("Conflicting E1 model identities")
     model = names.pop()
+    if report is None:
+        return CostModel.resolve(model)
     rates = CostModel(model, **proposed[model])
     if min(rates.input_coefficient, rates.output_coefficient) < 1:
         raise ValueError("Invalid E0 proposal")
@@ -80,12 +82,12 @@ def _calls(root, manifest, rep, seed, rates):
             yield dict(batch=n, attempt=number, outcome=attempt["outcome"], **charge)
 
 
-def reprice(root: Path, report_path: Path, out: Path, model=None):
+def reprice(root: Path, report_path: Path | None, out: Path, model=None):
     if out.resolve().is_relative_to(root.resolve()):
         raise ValueError("Write the new report outside the E1 directory")
     manifest = load(root / "protocol.json")
     protocol = manifest["protocol"]
-    report = load(report_path)
+    report = load(report_path) if report_path is not None else None
     seeds = protocol["settings"]["seeds"]
     if (
         protocol["experiment"] != "E1"
@@ -104,7 +106,8 @@ def reprice(root: Path, report_path: Path, out: Path, model=None):
     result = dict(
         experiment="E1 offline repricing",
         e1_run_id=manifest["run_id"],
-        e0_report_sha256=digest(report),
+        pricing=PRICING_VERSION if report is None else "E0 proposal",
+        e0_report_sha256=digest(report) if report is not None else None,
         model=rates.model,
         repetitions=repetitions,
         aggregate=summarize(a for rep in repetitions for a in rep["attempts"]),

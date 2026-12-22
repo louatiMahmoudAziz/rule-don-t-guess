@@ -131,14 +131,18 @@ def test_three_full_independent_passes(fixture_data, tmp_path, monkeypatch, mock
     assert cost["call_count"] == 48
     assert cost["input_tokens"]["total"] == 48 * 10
     assert cost["output_tokens"]["total"] == 48 * 11
-    assert cost["normalized_cost"]["total"] == 48 * 65
-    assert cost["by_model"]["Qwen3-8B"]["normalized_cost"]["total"] == 48 * 65
+    assert cost["normalized_cost"]["total"] == 48 * 1260
+    assert cost["by_model"]["Qwen3-8B"]["normalized_cost"]["total"] == 48 * 1260
     assert checkpoints.read(output / "summary.json") == report
     protocol = checkpoints.read(output / "protocol.json")["protocol"]
     assert protocol["semantics"] == dict(strict_dates=True, vacuous_date_ok=True)
     assert protocol["settings"]["seeds"] == [101, 202, 303]
     assert protocol["cost_accounting"] == dict(
-        model="Qwen3-8B", input_coefficient=1, output_coefficient=5, cached_input="full_rate", version=1
+        model="Qwen3-8B",
+        input_coefficient=60,
+        output_coefficient=60,
+        cached_input="full_rate",
+        version=1,
     )
     assert "inference_cost.py" in protocol["sources"]
     for rep, seed in enumerate(SETTINGS.seeds, 1):
@@ -150,7 +154,7 @@ def test_three_full_independent_passes(fixture_data, tmp_path, monkeypatch, mock
         totals = score["classification"]
         assert totals["attempts"] == 16 and totals["retries"] == 0
         assert totals["token_usage"]["total_tokens"]["total"] == 16 * 21
-        assert totals["cost"]["normalized_cost"]["total"] == 16 * 65
+        assert totals["cost"]["normalized_cost"]["total"] == 16 * 1260
         assert totals["cost"]["latency_seconds"]["total"] == totals["api_seconds"]
         assert report["repetitions"][rep - 1]["classification"]["cost"] == totals["cost"]
         assert totals["classification_seconds"] >= totals["api_seconds"] >= 0
@@ -165,7 +169,7 @@ def test_three_full_independent_passes(fixture_data, tmp_path, monkeypatch, mock
             assert body == mock_api[16 * (rep - 1) + n]
             assert a["response_body"] == reply(answer(body)).decode()
             assert a["reported_model"] == "snapshot-1" and a["outcome"] == "ok"
-            assert a["cost"]["normalized_cost"] == 65 and a["cost"]["model"] == "Qwen3-8B"
+            assert a["cost"]["normalized_cost"] == 1260 and a["cost"]["model"] == "Qwen3-8B"
             assert a["cost"]["latency_seconds"] == a["latency_seconds"]
             assert body["model"] == SETTINGS.model and body["chat_template_kwargs"] == {
                 "enable_thinking": False
@@ -292,10 +296,10 @@ def test_resume_preserves_attempts_and_rejects_setting_changes(fixture_data, tmp
     stats = report["repetitions"][0]["classification"]
     assert stats["attempts"] == 17 and stats["retries"] == 1
     assert attempts[0]["cost"]["missing_usage"] and attempts[0]["cost"]["normalized_cost"] is None
-    assert stats["cost"]["normalized_cost"] == dict(total=None, known_sum=16 * 65, missing_attempts=1)
+    assert stats["cost"]["normalized_cost"] == dict(total=None, known_sum=16 * 1260, missing_attempts=1)
     assert report["aggregate"]["cost"]["call_count"] == 49
     assert report["aggregate"]["cost"]["normalized_cost"] == dict(
-        total=None, known_sum=48 * 65, missing_attempts=1
+        total=None, known_sum=48 * 1260, missing_attempts=1
     )
     assert experiment(fixture_data, out, URL, settings) == report and len(calls) == 49
     assert stats["token_usage"]["total_tokens"] == {
@@ -327,8 +331,8 @@ def test_retry_kinds_exhausted_validation_and_full_traces(fixture_data, tmp_path
     assert rep["failed_records"] == 25 and rep["classification_accuracy"] == 363 / 388
     assert stats["attempts"] == 19 and stats["retries"] == 3
     assert stats["token_usage"]["total_tokens"]["known_sum"] == 18 * 21
-    assert stats["cost"]["normalized_cost"] == dict(total=None, known_sum=18 * 65, missing_attempts=1)
-    assert report["aggregate"]["cost"]["normalized_cost"]["known_sum"] == 50 * 65
+    assert stats["cost"]["normalized_cost"] == dict(total=None, known_sum=18 * 1260, missing_attempts=1)
+    assert report["aggregate"]["cost"]["normalized_cost"]["known_sum"] == 50 * 1260
     trace = checkpoints.read(out / "rep-01/batches/00.json")
     attempts = trace["attempts"]
     assert all(r["label"] is None and r["confidence"] == 0 for r in trace["rows"])
@@ -358,13 +362,14 @@ def test_http_error_with_usage_and_cached_prompt_charged_once(fixture_data, tmp_
             experiment(fixture_data, out, URL, settings)
     path = out / "rep-01/batches/00.json"
     (attempt,) = checkpoints.read(path)["attempts"]
-    assert attempt["cost"]["normalized_cost"] == 440
+    assert attempt["cost"]["normalized_cost"] == 15140
     report = experiment(fixture_data, out, URL, settings)
     aggregate = report["aggregate"]["cost"]
     assert aggregate["call_count"] == 49
-    assert aggregate["normalized_cost"]["total"] == 440 + 48 * 260
+    assert aggregate["normalized_cost"]["total"] == 15140 + 48 * 7670
     assert (
-        report["repetitions"][0]["classification"]["cost"]["normalized_cost"]["total"] == 440 + 16 * 260
+        report["repetitions"][0]["classification"]["cost"]["normalized_cost"]["total"]
+        == 15140 + 16 * 7670
     )
     assert experiment(fixture_data, out, URL, settings) == report
 
@@ -393,7 +398,7 @@ def test_reported_total_cannot_fill_missing_completion_tokens(tmp_path, monkeypa
     (attempt,) = state["attempts"]
     assert attempt["outcome"] == "ok" and attempt["usage"]["total_tokens"] == 21
     assert attempt["cost"]["missing_usage"] and attempt["cost"]["output_tokens"] is None
-    assert attempt["cost"]["known_cost"] == 10 and attempt["cost"]["normalized_cost"] is None
+    assert attempt["cost"]["known_cost"] == 600 and attempt["cost"]["normalized_cost"] is None
 
 
 def test_interrupt_is_durable_and_unknown_usage_is_explicit(tmp_path, monkeypatch):
@@ -410,7 +415,7 @@ def test_interrupt_is_durable_and_unknown_usage_is_explicit(tmp_path, monkeypatc
     assert checkpoints.read(args[0])["attempts"][0]["outcome"] == "in_flight"
     done = checkpoints.batch(*args)
     assert [a["outcome"] for a in done["attempts"]] == ["interrupted", "ok"]
-    assert [a["cost"]["normalized_cost"] for a in done["attempts"]] == [None, 65]
+    assert [a["cost"]["normalized_cost"] for a in done["attempts"]] == [None, 1260]
     assert checkpoints.batch(*args) == done
     assert checkpoints.usage_summary(done["attempts"])["prompt_tokens"]["missing_attempts"] == 1
 

@@ -384,7 +384,11 @@ def test_reprice_legacy_raw_usage_and_preserve_every_file(tmp_path, synthetic_ru
     with pytest.raises(ValueError, match="proposal"):
         reprice(source, tmp_path / "changed-rates.json", target)
     assert {p: p.read_bytes() for p in source.rglob("*") if p.is_file()} == before
-    assert DEFAULT_COEFFICIENTS == {"Qwen3-8B": (1, 5), "Qwen3-32B": (4, 20)}
+    frozen = reprice(source, None, tmp_path / "frozen.json")
+    assert frozen["aggregate"]["normalized_cost"] == dict(
+        total=None, missing_attempts=2, known_sum=(48 * 11 + 3 + 4 + 6) * 60
+    )
+    assert DEFAULT_COEFFICIENTS == {"Qwen3-4B": (36, 26), "Qwen3-8B": (60, 60), "Qwen3-32B": (140, 570)}
 
 
 def test_slurm_launcher_with_stub(tmp_path):

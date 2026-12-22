@@ -6,8 +6,12 @@ import math
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
+from types import MappingProxyType
 
-DEFAULT_COEFFICIENTS = {"Qwen3-8B": (1, 5), "Qwen3-32B": (4, 20)}
+PRICING_VERSION = "siliconflow-inspired-v1"
+DEFAULT_COEFFICIENTS = MappingProxyType(
+    {"Qwen3-4B": (36, 26), "Qwen3-8B": (60, 60), "Qwen3-32B": (140, 570)}
+)
 
 
 def _count(value):
