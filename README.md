@@ -14,6 +14,13 @@ The [implementation guide](design/IMPLEMENTATION.md) explains the example, the c
 regression checks and optional model interface. See the [December proposal](design/ARCHITECTURE_v0.md)
 for the original research questions.
 
+## E4, E5 and offline comparisons
+
+[E4](design/E4.md) separates public λ-RLM, forced QA and an Algorithm 5 adaptation.
+[E5](design/E5.md) covers all 20 queries with direct inference, native-tool CodeAct,
+RLM and both historical verification budgets. [Reporting](design/REPORTING.md)
+compares these runs with existing E1 and E3 evidence without editing any source run.
+
 ## E3 recursive baseline and frozen pricing
 
 [E3 on Clipper](design/E3.md) compares the pilot and relaxed RLM limits on the four
