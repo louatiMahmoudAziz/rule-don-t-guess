@@ -111,7 +111,7 @@ def test_comparison_planner_passes_flag(monkeypatch, tmp_path):
     contract.write_text('{"verifications":1}')
     out = tmp_path / "report.jsonl"
 
-    def compare(root, window, tasks, c, seeds, planner):
+    def compare(root, window, tasks, c, seeds, planner, policies=None):
         planner.request("plan", {}, None)
         yield dict(
             task="count:LOC",

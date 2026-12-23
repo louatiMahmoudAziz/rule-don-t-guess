@@ -31,7 +31,7 @@ def evaluate(spec, output, reference_rows):
     raise ValueError(f"Unsupported metric for {spec}")
 
 
-def compare(root, window, tasks, contract, seeds, planner=None):
+def compare(root, window, tasks, contract, seeds, planner=None, policies=None):
     data.verify_manifest(root / "data")
     ctx = data.load_context(root / "data", window)
     items = extract(ctx["text"])
@@ -39,7 +39,10 @@ def compare(root, window, tasks, contract, seeds, planner=None):
     compiled = [interpret(spec) for spec in tasks]
     rows = records.parse_context(ctx["text_with_labels"], with_labels=True)
     records.check_alignment(records.parse_context(ctx["text"]), rows)
-    policies = ["adaptive", "static", "random"] + (["model"] if planner else [])
+    if policies is None:
+        policies = ["adaptive", "static", "random"] + (["model"] if planner else [])
+    if "model" in policies and planner is None:
+        raise ValueError("The model generator requires a planner")
     for seed in seeds:
         for task in compiled:
             for policy in policies:
@@ -79,6 +82,12 @@ def main():
     parser.add_argument("--contract", type=Path, required=True)
     parser.add_argument("--tasks", nargs="+", default=["pairs:11", "count:HUM", "mode"])
     parser.add_argument("--seeds", type=int, nargs="+")
+    parser.add_argument(
+        "--policies",
+        nargs="+",
+        choices=["adaptive", "static", "random", "confidence", "model"],
+        help="Route generators to compare. Defaults to adaptive, static and random.",
+    )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--planner", help="Optional live model name for the fourth generator")
     parser.add_argument("--endpoint")
@@ -115,7 +124,7 @@ def main():
     if a.disable_thinking and planner:
         config["disable_thinking"] = True
     with a.out.open("x", encoding="utf-8") as stream:
-        for row in compare(a.root, a.window, a.tasks, c, a.seeds or [c.seed], planner):
+        for row in compare(a.root, a.window, a.tasks, c, a.seeds or [c.seed], planner, a.policies):
             stream.write(json.dumps(dict(config=config, **row)) + "\n")
             stream.flush()
             print(
