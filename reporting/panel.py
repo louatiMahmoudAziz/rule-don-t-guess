@@ -6,6 +6,7 @@ from e3.calls import accounting
 from e6 import panel, runner
 from oolong_pairs import records, scorer
 from .compare import finish, macro, query
+from .failures import annotate, counts, validate_counts
 
 
 def agent_task(path, settings):
@@ -19,8 +20,11 @@ def agent_task(path, settings):
             continue
         body = e["body"]
         if (
-            body["seed"] != settings["seed"] + e["call_id"] - 1
-            or e["retry"] != 0
+            body["seed"] != settings["seed"] + e["call_id"] - 1 - e["retry"]
+            or not 0 <= e["retry"] <= settings["retries"]
+            or not 0 < e["timeout"] <= settings["request_seconds"]
+            or not settings["wall_seconds"]
+            and e["timeout"] != settings["request_seconds"]
             or body["model"] != settings[e["role"]]
             or body["max_tokens"] != settings[e["role"] + "_output"]
             or body["temperature"] != 0.7
@@ -117,10 +121,15 @@ def panel_rows(root, p, targets, data, truth):
                     for e in events(path)
                 )
             )
-            rows.append(query(qid, end, item["pairs"], calls, shared if used else [], targets))
+            row = query(qid, end, item["pairs"], calls, shared if used else [], targets)
+            if variant == "codeact":
+                annotate(row, end, path, settings)
+            rows.append(row)
             local.extend(calls)
         if rep["usage"] != accounting(shared + local) or rep["mean_f1"] != macro(rows)["f1"]:
             raise ValueError("Panel repetition disagrees with evidence")
+        if variant == "codeact":
+            validate_counts(rep, rows)
         attempts.extend(local)
         results.append(
             finish(
@@ -138,6 +147,7 @@ def panel_rows(root, p, targets, data, truth):
                 context_length=p["context_length"],
                 deployment=p["deployment"],
                 new_usage=accounting(local if variant in runner.OURS else shared + local),
+                **({"failure_counts": counts(rows)} if variant == "codeact" else {}),
                 **extra,
             )
         )
@@ -148,4 +158,6 @@ def panel_rows(root, p, targets, data, truth):
         or s["failures"] != sum(r["failures"] for r in results)
     ):
         raise ValueError("Panel accounting mismatch")
+    if variant == "codeact":
+        validate_counts(s, [row for r in results for row in r["queries"]])
     return results

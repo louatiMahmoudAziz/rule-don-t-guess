@@ -12,6 +12,14 @@ from e3.calls import Limit, deadline, emit
 from inference_cost import CostModel
 
 
+class InferenceError(RuntimeError):
+    """A failed HTTP or model-response attempt."""
+
+
+class InferenceTimeout(InferenceError):
+    """The request deadline expired or the server returned a timeout."""
+
+
 def user(text):
     return [{"role": "user", "content": text}]
 
@@ -82,12 +90,14 @@ class Chat(calls.Calls):
             )
             emit(self.trace, "request", **tag, body=body, port=c.root_port, timeout=timeout)
             raw, usage, error, transient = None, {}, None, False
+            timed_out = False
             response = dict(status=None)
             tic = time.monotonic()
             try:
                 with deadline(timeout):
                     status, raw = calls.post(c.root_port, body, timeout)
                 response["status"] = status
+                timed_out = status in (408, 504)
                 transient = status in (408, 409, 429) or status >= 500
                 obj = json.loads(raw)
                 if isinstance(obj.get("usage"), dict):
@@ -98,8 +108,18 @@ class Chat(calls.Calls):
                 msg = _message(obj, c.root, tools)
             except (OSError, http.client.HTTPException) as exc:
                 transient = True
+                timed_out = isinstance(exc, TimeoutError)
                 if isinstance(exc, http.client.IncompleteRead):
                     raw = exc.partial
+                    # A body may be complete JSON despite an incorrect HTTP length.
+                    # Use only a successfully decoded usage object, never guess counts.
+                    if stage in ("direct", "codeact"):
+                        try:
+                            obj = json.loads(raw)
+                            if isinstance(obj, dict) and isinstance(obj.get("usage"), dict):
+                                usage = obj["usage"]
+                        except (ValueError, RecursionError):
+                            pass
                 error = f"{type(exc).__name__}: {exc}"
             except (KeyError, IndexError, ValueError, TypeError, AttributeError, RecursionError) as exc:
                 error = f"{type(exc).__name__}: {exc}"
@@ -121,6 +141,10 @@ class Chat(calls.Calls):
                         response["body"] = raw.decode("utf8")
                     except UnicodeDecodeError:
                         response["base64"] = base64.b64encode(raw).decode("ascii")
+                if stage in ("direct", "codeact"):
+                    response["failure_kind"] = (
+                        "inference_timeout" if timed_out else "inference_error" if error else None
+                    )
                 emit(
                     self.trace,
                     "response",
@@ -137,5 +161,8 @@ class Chat(calls.Calls):
             if error is None:
                 return msg
             if not transient or retry == c.retries:
+                if stage in ("direct", "codeact"):
+                    failure = InferenceTimeout if timed_out else InferenceError
+                    raise failure(error)
                 raise RuntimeError(error)
             time.sleep(min(2 ** min(retry, 5), self.remaining()))

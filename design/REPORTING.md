@@ -11,10 +11,24 @@ With E7 inputs, `variability.csv` and `comparison.json` include all seed scores,
 means, sample standard deviations and failure and fallback counts per question
 and across six-query means. Missing E5 evidence produces a provisional two-seed
 summary. Incompatible or ambiguous baselines cannot be pooled.
+For CodeAct, E5 and E7 must also use the same request timeout to pool seed
+101 with seeds 202 and 303. A timeout mismatch produces a two-seed provisional
+summary with its reason. Single-query diagnostics never enter E7 variability.
 `panel_f1` and `audit_four_f1` are blank when the corresponding set is incomplete.
 `context_length` identifies the benchmark. `deployment=codeact-40960` identifies
 the larger server window for E6 CodeAct. A row's cost covers its entire query
 set even when a subset score is displayed.
+
+For Direct and CodeAct, `queries.csv` shows the request deadline and failure
+category, and `systems.csv` counts timeout, inference, reasoning and limit
+failures. Historical journals are interpreted using recorded HTTP status and
+error information. The diagnostic rows are identified by `run_kind=diagnostic`.
+Selective Direct retry rows use `run_kind=direct-retry` with original,
+fresh and final selected usage retained in `comparison.json`. Combined row
+usage includes every original and fresh attempt, including the failed calls
+that were superseded for scoring. If the original run is also provided, its
+costs overlap with the retry row. Use `new_usage` to determine additional
+inference work.
 
 An [E2 directory](E2.md) supplies four rows, one per generator and repetition.
 Each row includes one cache and the common interpretations. E2's own

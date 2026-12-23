@@ -151,7 +151,9 @@ def test_codeact_mixed_report_and_variability(tmp_path, both, monkeypatch):
 
     monkeypatch.setattr(calls, "post", post)
     prior, large, more = (tmp_path / f"e{i}" for i in (5, 6, 7))
-    base.experiment("E5", "codeact", calls.Config(iterations=20, repl_seconds=120), both, prior)
+    base.experiment(
+        "E5", "codeact", calls.Config(iterations=20, repl_seconds=120, request_seconds=1800), both, prior
+    )
     original = {p: sha(p) for p in prior.iterdir()}
     run("E6", "codeact", both, large)
     assert load(large / "protocol.json")["window_deviation"]["current"] == 40960

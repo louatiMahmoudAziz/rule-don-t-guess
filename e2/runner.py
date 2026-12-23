@@ -9,7 +9,7 @@ import time
 import traceback
 
 from baselines.chat import Chat
-from baselines.evidence import ALL, ROOT, read_cache, sha
+from baselines.evidence import ALL, ROOT, compatible_sources, read_cache, sha
 from baselines.runner import inputs, protocol, copy_trace
 from e0.protocol import load, write_new
 from e1 import benchmark
@@ -148,7 +148,7 @@ def experiment(cfg, data, out, cache, design=Design(), *, check=False):
     p = protocol("E2", "paired", cfg)
     meta = load(cache / "cache.json")
     cheap, calls = read_cache(cache, meta)
-    if meta["sources"] != p["sources"] or meta["semantics"] != p["semantics"]:
+    if not compatible_sources(meta["sources"], p["sources"]) or meta["semantics"] != p["semantics"]:
         raise ValueError("Incompatible E5 cache sources or semantics")
     reserved = reserve_cache(meta, calls)
     if reserved[0] >= cfg.max_calls or reserved[1] >= cfg.max_tokens or reserved[2] >= cfg.max_cost:

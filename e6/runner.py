@@ -11,7 +11,7 @@ import time
 
 from baselines import runner as base
 from baselines.chat import Chat
-from baselines.evidence import ROOT, PRICES, events, sha
+from baselines.evidence import ROOT, PRICES, compatible_sources, events, sha
 from baselines.labels import map_labels
 from e0.protocol import load, write_new
 from e1 import benchmark
@@ -28,7 +28,9 @@ AGENTS = ("rlm", "codeact")
 VARIANTS = {"E6": (*PASSES, *OURS, *AGENTS), "E7": AGENTS}
 
 
-def config(name, variant, *, root_port=8100, recursive_port=8101, context_limit=None):
+def config(
+    name, variant, *, root_port=8100, recursive_port=8101, context_limit=None, request_seconds=None
+):
     if variant not in VARIANTS[name]:
         raise ValueError("Unexpected condition")
     window = 40960 if (name, variant) == ("E6", "codeact") else Config.context_limit
@@ -40,6 +42,12 @@ def config(name, variant, *, root_port=8100, recursive_port=8101, context_limit=
         recursive_port=recursive_port,
         context_limit=window,
     )
+    if variant == "codeact":
+        c = replace(
+            c, request_seconds=base.LONG_REQUEST_SECONDS if request_seconds is None else request_seconds
+        )
+    elif request_seconds not in (None, c.request_seconds):
+        raise ValueError("The E6/E7 timeout override is only available for CodeAct")
     return replace(c, iterations=20, repl_seconds=120) if variant == "codeact" else c
 
 
@@ -98,6 +106,7 @@ def validate(p):
         root_port=c["root_port"],
         recursive_port=c["recursive_port"],
         context_limit=c["context_limit"],
+        request_seconds=c["request_seconds"],
     )
     if (
         c != asdict(expected)
@@ -142,7 +151,9 @@ def read_labels(folder, cache, p):
     if (
         source["experiment"] != "E6"
         or source["variant"] != expected
-        or any(p[k] != source[k] for k in ("sources", "panel_sources", "sampling", "frozen_harness"))
+        or not compatible_sources(source["sources"], p["sources"])
+        or not compatible_sources(source["panel_sources"], p["panel_sources"])
+        or any(p[k] != source[k] for k in ("sampling", "frozen_harness"))
         or cache["trace_sha256"] != sha(path)
     ):
         raise ValueError("Incompatible or modified 32K classification pass")
@@ -256,6 +267,8 @@ def experiment(name, variant, cfg, data, out, *, cache=None, check=False):
         new_usage=accounting(attempts if cache else shared + attempts),
         traces=hashes(out),
     )
+    if variant == "codeact":
+        report.update(base.failure_counts(q for rep in repetitions for q in rep["queries"]))
     if labels is not None:
         report["classification_accuracy"] = sum(
             row["label"] == gold for row, gold in zip(labels, truth, strict=True)
@@ -285,7 +298,14 @@ def main(name):
     parser.add_argument("--root-port", type=int, default=Config.root_port)
     parser.add_argument("--recursive-port", type=int, default=Config.recursive_port)
     parser.add_argument("--context-limit", type=int)
+    parser.add_argument("--request-seconds", type=int)
+    parser.add_argument("--diagnostic-query", type=int, help="Run one independent CodeAct query")
+    parser.add_argument("--diagnostic-repetition", type=int, help="Repetition for a CodeAct diagnostic")
     args = parser.parse_args()
+    if args.diagnostic_query is not None and (args.variant != "codeact" or args.cache):
+        parser.error("--diagnostic-query requires CodeAct without cache")
+    if args.diagnostic_repetition is not None and args.diagnostic_query is None:
+        parser.error("--diagnostic-repetition requires --diagnostic-query")
     offline = args.probe or args.check
     if not offline and (
         not args.out or not os.getenv("SLURM_JOB_ID") or not os.getenv("SLURMD_NODENAME")
@@ -298,6 +318,7 @@ def main(name):
             root_port=args.root_port,
             recursive_port=args.recursive_port,
             context_limit=args.context_limit,
+            request_seconds=args.request_seconds,
         )
         if args.root not in (None, cfg.root) or args.recursive != cfg.recursive:
             raise ValueError("Unexpected served model")
@@ -312,9 +333,22 @@ def main(name):
         os.umask(0o077)
         if args.variant in AGENTS and (args.probe or not offline):
             probe(cfg)
-        report = experiment(
-            name, args.variant, cfg, args.data, args.out, cache=args.cache, check=offline
-        )
+        if args.diagnostic_query is not None:
+            from e5.diagnostic import experiment as diagnostic_experiment
+
+            report = diagnostic_experiment(
+                name,
+                cfg,
+                args.data,
+                args.out,
+                query_id=args.diagnostic_query,
+                repetition=args.diagnostic_repetition,
+                check=offline,
+            )
+        else:
+            report = experiment(
+                name, args.variant, cfg, args.data, args.out, cache=args.cache, check=offline
+            )
         if offline:
             print(name, args.variant, "checked IDs", panel.IDS)
         elif report["failures"]:

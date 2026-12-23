@@ -15,6 +15,7 @@ from e3.__main__ import QUERIES, score
 from e3.calls import accounting
 from e6 import panel
 from inference_cost import PRICING_VERSION, summarize
+from .failures import annotate, counts, validate_counts
 
 METRICS = ("precision", "recall", "f1")
 
@@ -169,9 +170,10 @@ def live_row(root, p, targets):
             e["event"] == "route" and (e["chosen"] or {}).get("g") == "ClassifyBatch"
             for e in events(path)
         )
-        rows.append(
-            query(qid, end, item["pairs"], calls, shared if used else [], targets, reused=carried)
-        )
+        row = query(qid, end, item["pairs"], calls, shared if used else [], targets, reused=carried)
+        if experiment == "E5" and variant in ("direct", "codeact"):
+            annotate(row, end, path, settings)
+        rows.append(row)
     if (
         s["usage"] != accounting(shared + attempts)
         or not math.isclose(s["mean_f1"], macro(rows)["f1"])
@@ -181,7 +183,7 @@ def live_row(root, p, targets):
         )
     ):
         raise ValueError("Summary disagrees with replayed evidence")
-    return finish(
+    row = finish(
         root,
         experiment,
         variant,
@@ -195,6 +197,10 @@ def live_row(root, p, targets):
         new_usage=accounting(fresh),
         cache_sha256=p.get("cache", {}).get("trace_sha256"),
     )
+    if experiment == "E5" and variant in ("direct", "codeact"):
+        validate_counts(s, rows)
+        row["failure_counts"] = counts(rows)
+    return row
 
 
 def flat(usage):
@@ -221,9 +227,11 @@ def write_tables(out, runs, variability):
             seed=r["seed"],
             context_length=r.get("context_length", benchmark.CONTEXT),
             deployment=r.get("deployment", "standard"),
+            run_kind=r.get("run_kind", "standard"),
         )
         if r["variant"] == "rlm":
             key["variant"] += "-" + r["settings"]["variant"]
+        failure_counts = r.get("failure_counts", {})
         systems.append(
             dict(
                 **key,
@@ -232,9 +240,28 @@ def write_tables(out, runs, variability):
                 audit_four_f1=(r["audit_four"] or {}).get("f1"),
                 panel_f1=(r["panel"] or {}).get("f1"),
                 failures=r["failures"],
+                timeout_failures=failure_counts.get("inference_timeout"),
+                inference_errors=failure_counts.get("inference_error"),
+                reasoning_failures=failure_counts.get("reasoning_failure"),
+                limit_failures=failure_counts.get("limit"),
                 fallbacks=r["fallbacks"],
+                request_seconds=r.get("settings", {}).get("request_seconds"),
+                original_request_seconds=r.get("original_request_seconds"),
                 seconds=r["elapsed_seconds"],
+                elapsed_scope=r.get("elapsed_seconds_scope"),
                 **flat(r["usage"]["total"]),
+                original_usage_cost=r.get("original_usage", {})
+                .get("total", {})
+                .get("normalized_cost", {})
+                .get("total"),
+                new_usage_cost=r.get("new_usage", {})
+                .get("total", {})
+                .get("normalized_cost", {})
+                .get("total"),
+                selected_usage_cost=r.get("selected_usage", {})
+                .get("total", {})
+                .get("normalized_cost", {})
+                .get("total"),
             )
         )
         for q in r["queries"]:
@@ -253,6 +280,14 @@ def write_tables(out, runs, variability):
                             "latency_seconds",
                         )
                     },
+                    request_seconds=q.get(
+                        "request_seconds", r.get("settings", {}).get("request_seconds")
+                    ),
+                    failure_kind=q.get("failure_kind"),
+                    original_status=q.get("original_status"),
+                    original_failure_kind=q.get("original_failure_kind"),
+                    original_request_seconds=q.get("original_request_seconds"),
+                    interrupted_attempts=q.get("interrupted_attempts"),
                     **flat(q["marginal"]),
                     standalone_cost=q["standalone"]["normalized_cost"]["total"],
                 )
@@ -269,19 +304,21 @@ def write_tables(out, runs, variability):
             "# OOLONG-Pairs\n\nCompare matching contexts and query sets. A dash means unavailable.\n\n"
         )
         stream.write(
-            "| Run | System | Context | Deployment | Model | Seed | N | Macro F1 | Audit four F1 | Panel F1 | Failures | Calls | Units |\n"
-            "|---:|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+            "| Run | System | Context | Deployment | Run type | Model | Seed | N | Macro F1 | Audit four F1 | Panel F1 | Failures | Timeouts | Deadline (s) | Calls | Units |\n"
+            "|---:|---|---:|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
         )
         for row in systems:
             stream.write(
                 (
-                    "| {run} | {experiment} {variant} | {context_length} | {deployment} | {model} | {seed} | {coverage} | {f1:.4f} | "
-                    "{four} | {six} | {failures} | {calls} | {units} |\n"
+                    "| {run} | {experiment} {variant} | {context_length} | {deployment} | {run_kind} | {model} | {seed} | {coverage} | {f1:.4f} | "
+                    "{four} | {six} | {failures} | {timeouts} | {deadline} | {calls} | {units} |\n"
                 ).format(
                     **row,
                     units=row["cost"] if row["cost"] is not None else "—",
                     four="—" if row["audit_four_f1"] is None else f"{row['audit_four_f1']:.4f}",
                     six="—" if row["panel_f1"] is None else f"{row['panel_f1']:.4f}",
+                    timeouts="—" if row["timeout_failures"] is None else row["timeout_failures"],
+                    deadline="—" if row["request_seconds"] is None else row["request_seconds"],
                 )
             )
         stream.write(
@@ -289,13 +326,20 @@ def write_tables(out, runs, variability):
             "counted once. Reused queries and caches may overlap across rows. Do not sum rows. "
             "E1, pairwise and E6 deterministic pipelines receive the predicate. Other methods receive the question text.\n"
         )
+        stream.write(
+            "\nDirect and CodeAct report inference timeouts separately from other inference errors, "
+            "reasoning failures, and limits. Diagnostic rows describe only one query. "
+            "Direct retry costs include the original attempts and fresh retry attempts. "
+            "Direct retry elapsed time covers the selected trajectories. "
+            "See comparison.json for original, new, and selected usage and per-query request deadlines.\n"
+        )
         if variability:
             stream.write(
                 "\n## E7 variability at 16K\n\nSample SD uses six-query means across seeds.\n\n"
             )
             for r in variability:
                 if r["query_id"] == "macro":
-                    note = " (provisional, missing E5)" if r["provisional"] else ""
+                    note = f" (provisional, {r['provisional_reason']})" if r["provisional"] else ""
                     stream.write(
                         f"- {r['variant']} mean F1 {r['mean_f1']:.4f}, sample SD {r['sample_sd_f1']:.4f}, n={r['n']}{note}\n"
                     )
@@ -319,6 +363,14 @@ def compare(paths, out, *, data=None, e1_model=None):
         truth, targets = references.get(length, (None, None))
         if "protocol" in p:
             runs.extend(e1_rows(path, p, targets, e1_model))
+        elif "diagnostic" in p:
+            from .supplemental import diagnostic_row
+
+            runs.append(diagnostic_row(path, p, targets, data))
+        elif "direct_retry" in p:
+            from .supplemental import retry_row
+
+            runs.append(retry_row(path, p, targets, data))
         elif p.get("experiment") == "E2":
             from e2.report import comparison_rows
 

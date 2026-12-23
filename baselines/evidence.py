@@ -21,6 +21,39 @@ def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+# Previous shared runner hashes at 620b9a6. The E5-E7 timeout migration
+# changes only Direct/CodeAct deadline handling and adds independent modes.
+# Keep historical cache/reuse evidence valid without ignoring arbitrary edits.
+_PRE_TIMEOUT_HASHES = {
+    "baselines/chat.py": "3687e34c8c0cc60de81aff7102881b8bd81dde247e847938c74000dbc985dd48",
+    "baselines/runner.py": "5048608dc359120b76f26c5d0665ae23b12d4360368a443cec9ee4a77c7f800f",
+    "baselines/evidence.py": "2d7cdf004e3bf8c51ec9b51c2c2f215ec2ef51005f11c73086397d0ad8e786c0",
+    "e6/runner.py": "a7426dc26e6b89175705e1492e820c2a9ce586511cc30a63df0a0f357730857e",
+}
+_TIMEOUT_ADDITIONS = {"e5/retry_direct.py", "e5/diagnostic.py"}
+
+
+def compatible_sources(old, new):
+    """Accept identical hashes or the exact documented timeout migration."""
+    if old == new:
+        return True
+    if not isinstance(old, dict) or not isinstance(new, dict):
+        return False
+    if old.keys() - new.keys() or new.keys() - old.keys() - _TIMEOUT_ADDITIONS:
+        return False
+    approved = load(ROOT / "TIMEOUT_SOURCE_MIGRATION.json")
+    for path, digest in new.items():
+        if path in old and old[path] == digest:
+            continue
+        if path in old and old[path] != _PRE_TIMEOUT_HASHES.get(path):
+            return False
+        if path not in old and path not in _TIMEOUT_ADDITIONS:
+            return False
+        if approved.get(path) != digest:
+            return False
+    return True
+
+
 def check_protocol(p):
     if (
         p["context_sha256"] != benchmark.CONTEXT_SHA
@@ -107,7 +140,7 @@ def compatible(folder, protocol, context, questions):
         files = {p.name: sha(p) for p in [*(ROOT / "e3").glob("*.py"), ROOT / "inference_cost.py"]}
     else:
         files = protocol["sources"]
-    if files != old["sources"]:
+    if not compatible_sources(old["sources"], files):
         raise ValueError("Incompatible prior sources")
     summary = load(folder / "summary.json")
     if summary["variant"] != (old["settings"]["variant"] if rlm else old["variant"]) or [

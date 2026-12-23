@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import asdict, replace
 import hashlib
 from importlib.metadata import version
@@ -20,11 +21,18 @@ from e3.calls import Config, Limit, accounting, emit, preset
 from e4 import methods as lam
 from e5 import methods as comparison
 from inference_cost import PRICING_VERSION
-from .chat import Chat
-from .evidence import ALL, PRICES, ROOT, compatible, read_cache, sha
+from .chat import Chat, InferenceError, InferenceTimeout
+from .evidence import ALL, PRICES, ROOT, compatible, compatible_sources, read_cache, sha
 from .labels import map_labels
 
 E5_VARIANTS = ("direct", "codeact", "rlm", "cheap-cache", *comparison.OURS, *lam.VARIANTS)
+LONG_REQUEST_VARIANTS = ("direct", "codeact")
+LONG_REQUEST_SECONDS = 1800
+
+
+def failure_counts(rows):
+    counts = Counter(row["failure_kind"] for row in rows if row.get("failure_kind"))
+    return dict(timeout_failures=counts["inference_timeout"], failure_kinds=dict(counts))
 
 
 def inputs(data):
@@ -80,6 +88,7 @@ def run_query(cfg, variant, qid, context, records, question, trace, cheap=None):
     chat = Chat(cfg, trace)
     emit(trace, "task", context=context, question=question, query_id=qid, variant=variant)
     answer, details, error, status = "", {}, None, "submitted"
+    failure_kind = None
     try:
         if variant in ("public", "forced-qa"):
             answer, details = lam.public(chat, context, question, variant == "forced-qa")
@@ -98,7 +107,18 @@ def run_query(cfg, variant, qid, context, records, question, trace, cheap=None):
         answer = ""
         status = "limit" if isinstance(exc, Limit) else "failed"
         error = f"{type(exc).__name__}: {exc}"
-        emit(trace, "exception", error=error, traceback=traceback.format_exc())
+        fields = {}
+        if variant in LONG_REQUEST_VARIANTS:
+            if isinstance(exc, InferenceTimeout):
+                failure_kind = "inference_timeout"
+            elif isinstance(exc, InferenceError):
+                failure_kind = "inference_error"
+            elif isinstance(exc, Limit):
+                failure_kind = "limit"
+            else:
+                failure_kind = "reasoning_failure"
+            fields["failure_kind"] = failure_kind
+        emit(trace, "exception", error=error, traceback=traceback.format_exc(), **fields)
     result = dict(
         status=status,
         error=error,
@@ -108,6 +128,8 @@ def run_query(cfg, variant, qid, context, records, question, trace, cheap=None):
         latency_seconds=time.monotonic() - chat.start,
         usage=accounting(chat.records),
     )
+    if variant in LONG_REQUEST_VARIANTS:
+        result["failure_kind"] = failure_kind
     emit(trace, "query_end", **result)
     return result, chat.records
 
@@ -135,7 +157,7 @@ def experiment(name, variant, cfg, data, out, *, cache=None, reuse=None, check=F
     if cache:
         meta = load(cache / "cache.json")
         cheap, shared = read_cache(cache, meta)
-        if meta["sources"] != p["sources"] or meta["settings"]["seed"] != cfg.seed:
+        if not compatible_sources(meta["sources"], p["sources"]) or meta["settings"]["seed"] != cfg.seed:
             raise ValueError("Cache sources or seed differ")
         p["cache"] = meta
     if reuse:
@@ -197,6 +219,8 @@ def experiment(name, variant, cfg, data, out, *, cache=None, reuse=None, check=F
         failures=sum(r["status"] in ("failed", "limit") for r in rows),
         traces={f.name: sha(f) for f in out.glob("*.jsonl")},
     )
+    if variant in LONG_REQUEST_VARIANTS:
+        report.update(failure_counts(rows))
     write_new(out / "summary.json", report)
     return report
 
@@ -214,6 +238,13 @@ def main(name):
         parser.add_argument("--cache", type=Path)
         parser.add_argument("--reuse", type=Path)
         parser.add_argument(
+            "--retry-failed", type=Path, help="Retry failures from an immutable E5 Direct directory"
+        )
+        parser.add_argument("--diagnostic-query", type=int, help="Run one independent CodeAct query")
+        parser.add_argument(
+            "--diagnostic-repetition", type=int, help="Repetition for a CodeAct diagnostic"
+        )
+        parser.add_argument(
             "--rlm-condition", choices=("pilot", "relaxed", "paper-adapted"), default="relaxed"
         )
     for k, v in asdict(Config()).items():
@@ -223,9 +254,20 @@ def main(name):
     variant, data, out = args.pop("variant"), args.pop("data"), args.pop("out")
     check, do_probe = args.pop("check"), args.pop("probe")
     cache, reuse = args.pop("cache", None), args.pop("reuse", None)
+    retry_failed = args.pop("retry_failed", None)
+    diagnostic_query = args.pop("diagnostic_query", None)
+    diagnostic_repetition = args.pop("diagnostic_repetition", None)
     condition = args.pop("rlm_condition", "relaxed")
     if variant != "rlm" and condition != "relaxed":
         parser.error("--rlm-condition requires rlm")
+    if retry_failed and (variant != "direct" or cache or reuse or diagnostic_query is not None):
+        parser.error("--retry-failed requires Direct without cache or reuse")
+    if diagnostic_query is not None and (variant != "codeact" or cache or reuse):
+        parser.error("--diagnostic-query requires CodeAct without cache or reuse")
+    if diagnostic_repetition is not None and diagnostic_query is None:
+        parser.error("--diagnostic-repetition requires --diagnostic-query")
+    if name == "E5" and variant in LONG_REQUEST_VARIANTS:
+        args.setdefault("request_seconds", LONG_REQUEST_SECONDS)
     if variant == "codeact":
         args.setdefault("iterations", 20)
         args.setdefault("repl_seconds", 120)
@@ -239,9 +281,26 @@ def main(name):
             os.umask(0o077)
         if (do_probe or not check) and variant in ("rlm", "codeact"):
             probe(cfg)
-        result = experiment(
-            name, variant, cfg, data, out, cache=cache, reuse=reuse, check=check or do_probe
-        )
+        if retry_failed:
+            from e5.retry_direct import experiment as retry_experiment
+
+            result = retry_experiment(cfg, data, out, source=retry_failed, check=check or do_probe)
+        elif diagnostic_query is not None:
+            from e5.diagnostic import experiment as diagnostic_experiment
+
+            result = diagnostic_experiment(
+                name,
+                cfg,
+                data,
+                out,
+                query_id=diagnostic_query,
+                repetition=diagnostic_repetition,
+                check=check or do_probe,
+            )
+        else:
+            result = experiment(
+                name, variant, cfg, data, out, cache=cache, reuse=reuse, check=check or do_probe
+            )
         if check or do_probe:
             print(name, variant, "preflight passed")
         elif result["failures"]:
