@@ -20,6 +20,14 @@ for the original research questions.
 planner on the same four operations, cache, verifier and budget. The two
 paired repetitions cover all 20 questions and account for every planning call.
 
+## E6 and E7 on Clipper
+
+[E6 and E7](design/E6-E7.md) use the same six queries selected by predicate
+structure. E6 compares six conditions on 787 records at 32K. E7 collects two
+additional 16K repetitions of relaxed RLM and CodeAct. [Reporting](design/REPORTING.md)
+combines them with the corresponding E5 trajectories for three-seed variability.
+Only E6 CodeAct uses a 40,960-token server window.
+
 ## E4, E5 and offline comparisons
 
 [E4](design/E4.md) separates public λ-RLM, forced QA and an Algorithm 5 adaptation.

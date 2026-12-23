@@ -1,4 +1,20 @@
-# Offline comparison of E1 through E5
+# Offline comparison of E1 through E7
+
+[E6 and E7](E6-E7.md) use IDs 1, 4, 8, 10, 11 and 20. The reporter chooses the
+reference by benchmark length. E6 contributes one 32K row per condition. E7
+contributes two 16K rows per agent. Supply the original full E5 relaxed RLM
+and CodeAct directories alongside the matching E7 directories to include seed
+101. Only the six selected E5 answers enter the variability calculation.
+The original 20-query rows and their charges stay intact.
+
+With E7 inputs, `variability.csv` and `comparison.json` include all seed scores,
+means, sample standard deviations and failure and fallback counts per question
+and across six-query means. Missing E5 evidence produces a provisional two-seed
+summary. Incompatible or ambiguous baselines cannot be pooled.
+`panel_f1` and `audit_four_f1` are blank when the corresponding set is incomplete.
+`context_length` identifies the benchmark. `deployment=codeact-40960` identifies
+the larger server window for E6 CodeAct. A row's cost covers its entire query
+set even when a subset score is displayed.
 
 An [E2 directory](E2.md) supplies four rows, one per generator and repetition.
 Each row includes one cache and the common interpretations. E2's own
@@ -50,7 +66,7 @@ destinations are refused. No input is written or updated.
 - `comparison.json` retains query details, source paths, protocol fingerprints,
   distinct E1 seeds and repetitions, status, fallback, per-model and per-role
   accounts, known subtotals and sensitivity to 4B output coefficients 36 and 60.
-  Inspect `usage` for full coverage and `new_usage` for fresh E5 inference.
+  Inspect `usage` for full coverage and `new_usage` for fresh E5–E7 inference.
   Carried trajectories count once in a full row. A cache counts once within
   each condition. Rows may share evidence, so their sum is not a job ledger.
 
@@ -61,9 +77,9 @@ yield null totals, blank CSV fields and a dash in Markdown. The known subtotal
 still includes any reported component. Count every attempted call including
 failed responses and retries. Cached input gets the full input rate.
 
-E1 prices come from original batch counters via the offline repricer. E3–E5
+E1 prices come from original batch counters via the offline repricer. E3–E7
 charges are replayed from journals and checked against summaries. Validation
-rejects mismatched inputs, altered E4/E5 traces, duplicate query IDs, incomplete
+rejects mismatched inputs, altered E4–E7 traces, duplicate query IDs, incomplete
 coverage and unfinished requests. Use `python -m e3.audit RUN` to investigate
 an interrupted E3 run separately. Raw pilot Gemini runs, E0 calibration records
 and standalone cheap caches are outside this comparison. Report the supplied

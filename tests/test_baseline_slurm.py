@@ -15,6 +15,14 @@ import pytest
         ("e5", ["codeact"], "4", "Qwen3-32B"),
         ("e5", ["cheap-cache"], "4", "Qwen3-4B"),
         ("e5-rlm", ["--reuse", "previous"], "4,7", "Qwen3-32B"),
+        ("e6", ["cheap-only"], "4", "Qwen3-4B"),
+        ("e6", ["strong-only"], "4", "Qwen3-32B"),
+        ("e6", ["ours-10", "--cache", "cheap"], "4", "Qwen3-32B"),
+        ("e6", ["ours-full", "--cache", "cheap"], "4", "Qwen3-32B"),
+        ("e6", ["codeact"], "4", "Qwen3-32B"),
+        ("e6-rlm", [], "4,7", "Qwen3-32B"),
+        ("e7", ["codeact"], "4", "Qwen3-32B"),
+        ("e7-rlm", [], "4,7", "Qwen3-32B"),
         ("report", ["previous"], "", ""),
     ],
 )
@@ -81,7 +89,14 @@ exit 1""",
         return
     assert "--probe" in (tmp_path / "probe").read_text()
     actual = (tmp_path / "runner").read_text()
-    assert " ".join(args) in actual
+    if args and not args[0].startswith("--"):
+        assert "--variant " + args[0] in actual
+        assert " ".join(args[1:]) in actual
+    else:
+        assert " ".join(args) in actual
+    window = 40960 if script == "e6" and "codeact" in args else 32768
+    assert f"--context-limit {window}" in actual
+    assert f"--max-model-len {window}" in (tmp_path / "server4").read_text()
     assert "--root-port 8102 --recursive-port 8103" in actual
     assert "--served-model-name " + model in (tmp_path / "server4").read_text()
     assert ("--tool-call-parser hermes" in (tmp_path / "server4").read_text()) == ("codeact" in args)
@@ -90,14 +105,15 @@ exit 1""",
     assert len(list(tmp_path.glob("done*"))) == len(devices.split(","))
 
 
-def test_submit_e2_with_and_without_shared_cache(tmp_path):
+@pytest.mark.parametrize("module", ["e2", "e6"])
+def test_submit_with_and_without_shared_cache(tmp_path, module):
     bash = shutil.which("bash")
     if os.name == "nt":
         exe = Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe"
         bash = str(exe) if exe.exists() else None
     if not bash:
         pytest.skip("Bash required")
-    source = Path(__file__).parents[1] / "slurm/submit-e2.sh"
+    source = Path(__file__).parents[1] / f"slurm/submit-{module}.sh"
     shutil.copyfile(source, tmp_path / "submit.sh")
     stub = tmp_path / "sbatch"
     stub.write_text('#!/usr/bin/env bash\necho "$@" >> submissions\necho "42;clipper"\n', newline="\n")
@@ -119,6 +135,20 @@ def test_submit_e2_with_and_without_shared_cache(tmp_path):
     for f in ("cache.json", "shared.jsonl"):
         (tmp_path / "cached" / f).touch()
     assert submit("cached").returncode == 0
+    if module == "e6":
+        others = ["slurm/e6.slurm strong-only", "slurm/e6.slurm codeact", "slurm/e6-rlm.slurm"]
+        assert (tmp_path / "submissions").read_text().splitlines() == [
+            "--parsable slurm/e6.slurm cheap-only",
+            *[
+                f"--dependency=afterok:42 --kill-on-invalid-dep=yes slurm/e6.slurm {v} --cache ./experiments/e6-cheap-only-42"
+                for v in ("ours-10", "ours-full")
+            ],
+            *others,
+            "slurm/e6.slurm ours-10 --cache cached",
+            "slurm/e6.slurm ours-full --cache cached",
+            *others,
+        ]
+        return
     assert (tmp_path / "submissions").read_text().splitlines() == [
         "--parsable slurm/e5.slurm cheap-cache",
         "--dependency=afterok:42 --kill-on-invalid-dep=yes slurm/e2.slurm --cache ./experiments/e5-cheap-cache-42",

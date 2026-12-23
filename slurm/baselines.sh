@@ -8,16 +8,18 @@ runner="${BASE_RUNNER_VENV:-$project/.venv-e3}/bin/python"
 data="${BASE_DATA_DIR:-$PWD/data}"
 case "$module/$variant" in
     e2/paired) ;;
+    e6/cheap-only|e6/strong-only|e6/ours-10|e6/ours-full|e[67]/codeact|e[67]/rlm) ;;
     e[45]/public|e[45]/forced-qa|e[45]/pairwise|e5/direct|e5/codeact|e5/cheap-cache|e5/ours-10|e5/ours-full|e5/rlm) ;;
     *) echo "Invalid condition" >&2; exit 2 ;;
 esac
 root="${BASE_ROOT_MODEL:-Qwen3-32B}"
-if [[ "$variant" == cheap-cache ]]; then root=Qwen3-4B; fi
+if [[ "$variant" == cheap-cache || "$variant" == cheap-only ]]; then root=Qwen3-4B; fi
 leaf="${BASE_RECURSIVE_MODEL:-Qwen3-4B}"
 export E3_ROOT_PATH="${BASE_ROOT_PATH:-$project/models/$root}"
 unset E3_RECURSIVE_PATH
 out="${BASE_OUT:-$project/experiments/$module-$variant-$SLURM_JOB_ID}"
 context="${BASE_CONTEXT_LIMIT:-32768}"
+if [[ "$module/$variant" == e6/codeact ]]; then context=40960; fi
 export HF_HOME="${HF_HOME:-$project/cache/huggingface}" HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
 export PATH="$venv/bin:$PATH" VLLM_NO_USAGE_STATS=1 PYTHONUTF8=1
 IFS=, read -r -a devices <<< "${CUDA_VISIBLE_DEVICES:?Slurm GPU required}"

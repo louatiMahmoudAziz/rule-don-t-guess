@@ -4,7 +4,7 @@ from .compare import compare
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Compare complete E1 through E5 runs offline.")
+    parser = argparse.ArgumentParser(description="Compare complete E1 through E7 runs offline.")
     parser.add_argument("runs", nargs="+", type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--data", type=Path, help="Verify every pair score against the pinned data")

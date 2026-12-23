@@ -13,6 +13,7 @@ from e0.reprice import _calls, _rate
 from e1 import benchmark
 from e3.__main__ import QUERIES, score
 from e3.calls import accounting
+from e6 import panel
 from inference_cost import PRICING_VERSION, summarize
 
 METRICS = ("precision", "recall", "f1")
@@ -51,7 +52,9 @@ def finish(path, experiment, variant, seed, rows, shared, attempts, shared_secon
         queries=rows,
         coverage=len(rows),
         macro=macro(rows),
-        audit_four=macro([r for r in rows if r["query_id"] in QUERIES]),
+        audit_four=macro([r for r in rows if r["query_id"] in QUERIES])
+        if set(QUERIES).issubset(r["query_id"] for r in rows)
+        else None,
         failures=sum(r["status"] in ("failed", "limit") for r in rows),
         fallbacks=sum(r["status"] == "fallback" for r in rows),
         shared_usage=accounting(shared),
@@ -207,11 +210,17 @@ def flat(usage):
     )
 
 
-def write_tables(out, runs):
+def write_tables(out, runs, variability):
     query_rows, systems = [], []
     for i, r in enumerate(runs, 1):
         key = dict(
-            run=i, experiment=r["experiment"], variant=r["variant"], model=r["model"], seed=r["seed"]
+            run=i,
+            experiment=r["experiment"],
+            variant=r["variant"],
+            model=r["model"],
+            seed=r["seed"],
+            context_length=r.get("context_length", benchmark.CONTEXT),
+            deployment=r.get("deployment", "standard"),
         )
         if r["variant"] == "rlm":
             key["variant"] += "-" + r["settings"]["variant"]
@@ -220,7 +229,8 @@ def write_tables(out, runs):
                 **key,
                 coverage=r["coverage"],
                 **r["macro"],
-                audit_four_f1=r["audit_four"]["f1"],
+                audit_four_f1=(r["audit_four"] or {}).get("f1"),
+                panel_f1=(r["panel"] or {}).get("f1"),
                 failures=r["failures"],
                 fallbacks=r["fallbacks"],
                 seconds=r["elapsed_seconds"],
@@ -247,51 +257,98 @@ def write_tables(out, runs):
                     standalone_cost=q["standalone"]["normalized_cost"]["total"],
                 )
             )
-    for name, rows in (("systems", systems), ("queries", query_rows)):
+    for name, rows in (("systems", systems), ("queries", query_rows), ("variability", variability)):
+        if not rows:
+            continue
         with (out / f"{name}.csv").open("x", encoding="utf8", newline="") as stream:
             writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
             writer.writeheader()
             writer.writerows(rows)
     with (out / "report.md").open("x", encoding="utf8") as stream:
         stream.write(
-            "# OOLONG-Pairs 16K\n\nOnly compare matching query sets. A dash means incomplete usage.\n\n"
+            "# OOLONG-Pairs\n\nCompare matching contexts and query sets. A dash means unavailable.\n\n"
         )
         stream.write(
-            "| Run | System | Model | Seed | N | Macro F1 | Audit four F1 | Failures | Calls | Units |\n"
-            "|---:|---|---|---:|---:|---:|---:|---:|---:|---:|\n"
+            "| Run | System | Context | Deployment | Model | Seed | N | Macro F1 | Audit four F1 | Panel F1 | Failures | Calls | Units |\n"
+            "|---:|---|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n"
         )
         for row in systems:
             stream.write(
                 (
-                    "| {run} | {experiment} {variant} | {model} | {seed} | {coverage} | {f1:.4f} | "
-                    "{audit_four_f1:.4f} | {failures} | {calls} | {units} |\n"
-                ).format(**row, units=row["cost"] if row["cost"] is not None else "—")
+                    "| {run} | {experiment} {variant} | {context_length} | {deployment} | {model} | {seed} | {coverage} | {f1:.4f} | "
+                    "{four} | {six} | {failures} | {calls} | {units} |\n"
+                ).format(
+                    **row,
+                    units=row["cost"] if row["cost"] is not None else "—",
+                    four="—" if row["audit_four_f1"] is None else f"{row['audit_four_f1']:.4f}",
+                    six="—" if row["panel_f1"] is None else f"{row['panel_f1']:.4f}",
+                )
             )
         stream.write(
-            "\nAudit four covers 2, 7, 12 and 19. Units cover all N questions with shared work "
+            "\nAudit four covers 2, 7, 12 and 19. Panel F1 covers 1, 4, 8, 10, 11 and 20. Units cover all N questions with shared work "
             "counted once. Reused queries and caches may overlap across rows. Do not sum rows. "
-            "E1 and pairwise receive the predicate. Other methods receive the question text.\n"
+            "E1, pairwise and E6 deterministic pipelines receive the predicate. Other methods receive the question text.\n"
         )
+        if variability:
+            stream.write(
+                "\n## E7 variability at 16K\n\nSample SD uses six-query means across seeds.\n\n"
+            )
+            for r in variability:
+                if r["query_id"] == "macro":
+                    note = " (provisional, missing E5)" if r["provisional"] else ""
+                    stream.write(
+                        f"- {r['variant']} mean F1 {r['mean_f1']:.4f}, sample SD {r['sample_sd_f1']:.4f}, n={r['n']}{note}\n"
+                    )
 
 
 def compare(paths, out, *, data=None, e1_model=None):
     roots = [path.resolve() for path in paths]
     if not roots or len(roots) != len(set(roots)) or any(out.resolve().is_relative_to(p) for p in roots):
         raise ValueError("Use distinct source runs and a new external output directory")
-    targets = benchmark.references(data)[3] if data else None
+    references = {}
     runs = []
     for path in roots:
         p = load(path / "protocol.json")
+        length = panel.LENGTH if p.get("experiment") == "E6" else benchmark.CONTEXT
+        if data and length not in references:
+            references[length] = (
+                panel.references(data)
+                if length == panel.LENGTH
+                else (None, benchmark.references(data)[3])
+            )
+        truth, targets = references.get(length, (None, None))
         if "protocol" in p:
             runs.extend(e1_rows(path, p, targets, e1_model))
         elif p.get("experiment") == "E2":
             from e2.report import comparison_rows
 
             runs.extend(comparison_rows(path, p, targets))
+        elif p.get("experiment") in ("E6", "E7"):
+            from .panel import panel_rows
+
+            runs.extend(panel_rows(path, p, targets, data, truth))
         else:
             runs.append(live_row(path, p, targets))
-    result = dict(pricing=PRICING_VERSION, coefficients=PRICES, rescored=targets is not None, runs=runs)
+    from .variability import variability
+
+    caches = {
+        r["cache_sha256"]
+        for r in runs
+        if r["experiment"] == "E6" and r["variant"] in ("cheap-only", "ours-10", "ours-full")
+    }
+    if len(caches) > 1:
+        raise ValueError("E6 verification and cheap-only must use the same classification pass")
+    for r in runs:
+        selected = [q for q in r["queries"] if q["query_id"] in panel.IDS]
+        r["panel"] = macro(selected) if len(selected) == len(panel.IDS) else None
+    result = dict(
+        pricing=PRICING_VERSION,
+        coefficients=PRICES,
+        rescored=data is not None,
+        runs=runs,
+        variability=variability(runs),
+    )
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
     write_new(out / "comparison.json", result)
-    write_tables(out, runs)
+    write_tables(out, runs, result["variability"])
     return result
