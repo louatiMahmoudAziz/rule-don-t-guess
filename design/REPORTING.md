@@ -1,4 +1,9 @@
-# Offline comparison of E1, E3, E4 and E5
+# Offline comparison of E1 through E5
+
+An [E2 directory](E2.md) supplies four rows, one per generator and repetition.
+Each row includes one cache and the common interpretations. E2's own
+`summary.json` reports paired differences and charges shared work once across
+arms. Its `by_stage.plan` entry isolates the LLM planning calls.
 
 Pass complete run directories in the desired row order. Supply the original data
 to verify every stored answer against the pinned references. For a CPU job on

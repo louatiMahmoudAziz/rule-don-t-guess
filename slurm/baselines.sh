@@ -7,6 +7,7 @@ venv="${BASE_VENV:-$project/.venv}"
 runner="${BASE_RUNNER_VENV:-$project/.venv-e3}/bin/python"
 data="${BASE_DATA_DIR:-$PWD/data}"
 case "$module/$variant" in
+    e2/paired) ;;
     e[45]/public|e[45]/forced-qa|e[45]/pairwise|e5/direct|e5/codeact|e5/cheap-cache|e5/ours-10|e5/ours-full|e5/rlm) ;;
     *) echo "Invalid condition" >&2; exit 2 ;;
 esac

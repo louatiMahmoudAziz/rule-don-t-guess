@@ -14,6 +14,12 @@ The [implementation guide](design/IMPLEMENTATION.md) explains the example, the c
 regression checks and optional model interface. See the [December proposal](design/ARCHITECTURE_v0.md)
 for the original research questions.
 
+## E2 paired route generation
+
+[E2 on Clipper](design/E2.md) compares the rule generator and a Qwen3-32B
+planner on the same four operations, cache, verifier and budget. The two
+paired repetitions cover all 20 questions and account for every planning call.
+
 ## E4, E5 and offline comparisons
 
 [E4](design/E4.md) separates public λ-RLM, forced QA and an Algorithm 5 adaptation.

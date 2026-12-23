@@ -284,6 +284,10 @@ def compare(paths, out, *, data=None, e1_model=None):
         p = load(path / "protocol.json")
         if "protocol" in p:
             runs.extend(e1_rows(path, p, targets, e1_model))
+        elif p.get("experiment") == "E2":
+            from e2.report import comparison_rows
+
+            runs.extend(comparison_rows(path, p, targets))
         else:
             runs.append(live_row(path, p, targets))
     result = dict(pricing=PRICING_VERSION, coefficients=PRICES, rescored=targets is not None, runs=runs)

@@ -10,6 +10,7 @@ import pytest
 @pytest.mark.parametrize(
     "script,args,devices,model",
     [
+        ("e2", ["--cache", "previous"], "4", "Qwen3-32B"),
         ("e4", ["forced-qa"], "4", "Qwen3-32B"),
         ("e5", ["codeact"], "4", "Qwen3-32B"),
         ("e5", ["cheap-cache"], "4", "Qwen3-4B"),
@@ -87,3 +88,39 @@ exit 1""",
     if "7" in devices:
         assert "--served-model-name Qwen3-4B" in (tmp_path / "server7").read_text()
     assert len(list(tmp_path.glob("done*"))) == len(devices.split(","))
+
+
+def test_submit_e2_with_and_without_shared_cache(tmp_path):
+    bash = shutil.which("bash")
+    if os.name == "nt":
+        exe = Path(os.environ["ProgramFiles"]) / "Git/bin/bash.exe"
+        bash = str(exe) if exe.exists() else None
+    if not bash:
+        pytest.skip("Bash required")
+    source = Path(__file__).parents[1] / "slurm/submit-e2.sh"
+    shutil.copyfile(source, tmp_path / "submit.sh")
+    stub = tmp_path / "sbatch"
+    stub.write_text('#!/usr/bin/env bash\necho "$@" >> submissions\necho "42;clipper"\n', newline="\n")
+    stub.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("BASE_")}
+    env["BASE_PROJECT_DIR"] = "."
+
+    def submit(*args):
+        return subprocess.run(
+            [bash, "-c", 'export PATH="$PWD:$PATH"; source submit.sh "$@"', "test", *args],
+            env=env,
+            cwd=tmp_path,
+            timeout=10,
+        )
+
+    assert submit().returncode == 0
+    assert submit("cached").returncode != 0
+    (tmp_path / "cached").mkdir()
+    for f in ("cache.json", "shared.jsonl"):
+        (tmp_path / "cached" / f).touch()
+    assert submit("cached").returncode == 0
+    assert (tmp_path / "submissions").read_text().splitlines() == [
+        "--parsable slurm/e5.slurm cheap-cache",
+        "--dependency=afterok:42 --kill-on-invalid-dep=yes slurm/e2.slurm --cache ./experiments/e5-cheap-cache-42",
+        "slurm/e2.slurm --cache cached",
+    ]
