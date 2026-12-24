@@ -66,8 +66,14 @@ def main():
     if not args.labels and not args.runs:
         parser.error("Supply --labels and/or --runs")
     for path in args.labels:
+        if not path.is_file():
+            print(f"\n{path}: missing")
+            continue
         report(path.as_posix(), from_label_file(path))
     for root in args.runs:
+        if not root.is_dir():
+            print(f"\n{root}: missing")
+            continue
         report(root.as_posix(), from_run(root))
 
 
